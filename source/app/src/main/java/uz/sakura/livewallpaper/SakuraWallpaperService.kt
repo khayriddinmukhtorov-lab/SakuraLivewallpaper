@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
+import java.util.Calendar
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -17,6 +18,7 @@ class SakuraWallpaperService : WallpaperService() {
         private var visible = false
         private var background: Bitmap? = null
         private var time = 0f
+        private var drawnHour = -1
 
         // x, y: 0..1, speed, swing phase, size, angle
         private val petals = List(60) { FloatArray(6) { Random.nextFloat() } }
@@ -68,8 +70,21 @@ class SakuraWallpaperService : WallpaperService() {
         private fun render(c: Canvas) {
             val w = c.width.toFloat()
             val h = c.height.toFloat()
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            if (hour != drawnHour) {
+                background = null
+                drawnHour = hour
+            }
             val bg = background ?: makeBackground(c.width, c.height).also { background = it }
             c.drawBitmap(bg, 0f, 0f, null)
+
+            paint.color = Color.rgb(200, 215, 255)
+            for (i in 0..24) {
+                paint.alpha = (60 + 60 * sin(time * 2f + i * 1.7f)).toInt().coerceIn(0, 255)
+                val x = w * (0.62f + ((i * 37) % 32) / 100f) + sin(time + i) * w * 0.01f
+                val y = h * (0.83f + ((i * 13) % 16) / 100f)
+                c.drawRoundRect(x, y, x + w * 0.05f, y + h * 0.0022f, 4f, 4f, paint)
+            }
 
             paint.color = petalColor()
             for (p in petals) {
@@ -93,96 +108,26 @@ class SakuraWallpaperService : WallpaperService() {
         private fun makeBackground(width: Int, height: Int): Bitmap {
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val c = Canvas(bitmap)
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val r = Random(7)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val image = BitmapFactory.decodeResource(resources, R.drawable.sakura_bg)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-            // Night sky
-            p.shader = LinearGradient(0f, 0f, 0f, h,
-                Color.rgb(5, 8, 30), Color.rgb(45, 40, 90), Shader.TileMode.CLAMP)
-            c.drawRect(0f, 0f, w, h, p)
-            p.shader = null
+            // Fill the screen without stretching the picture
+            val scale = maxOf(width.toFloat() / image.width, height.toFloat() / image.height)
+            val dw = image.width * scale
+            val dh = image.height * scale
+            val left = (width - dw) / 2f
+            val top = (height - dh) / 2f
+            c.drawBitmap(image, null, RectF(left, top, left + dw, top + dh), p)
+            image.recycle()
 
-            // Stars
-            p.color = Color.WHITE
-            repeat(150) {
-                p.alpha = 80 + r.nextInt(175)
-                c.drawCircle(r.nextFloat() * w, r.nextFloat() * h * 0.75f,
-                    w * (0.001f + r.nextFloat() * 0.002f), p)
+            // Colour of the light follows the clock
+            val tint = when (drawnHour) {
+                in 5..8 -> Color.argb(60, 255, 150, 120)
+                in 9..16 -> Color.argb(55, 190, 230, 255)
+                in 17..19 -> Color.argb(70, 255, 110, 40)
+                else -> Color.TRANSPARENT
             }
-            p.alpha = 255
-
-            // Big moon with glow
-            val mx = w * 0.68f
-            val my = h * 0.24f
-            val mr = w * 0.23f
-            p.shader = RadialGradient(mx, my, mr * 2f,
-                Color.argb(130, 255, 245, 215), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-            c.drawCircle(mx, my, mr * 2f, p)
-            p.shader = null
-            p.color = Color.rgb(255, 246, 220)
-            c.drawCircle(mx, my, mr, p)
-            p.color = Color.argb(45, 150, 130, 110)
-            c.drawCircle(mx - mr * 0.3f, my - mr * 0.2f, mr * 0.22f, p)
-            c.drawCircle(mx + mr * 0.35f, my + mr * 0.25f, mr * 0.16f, p)
-            c.drawCircle(mx - mr * 0.05f, my + mr * 0.5f, mr * 0.11f, p)
-
-            // Ground
-            p.color = Color.rgb(10, 12, 28)
-            val ground = Path().apply {
-                moveTo(0f, h * 0.83f)
-                quadTo(w * 0.4f, h * 0.80f, w, h * 0.90f)
-                lineTo(w, h)
-                lineTo(0f, h)
-                close()
-            }
-            c.drawPath(ground, p)
-
-            // Tree on the left
-            p.color = Color.rgb(35, 20, 30)
-            val trunk = Path().apply {
-                moveTo(0f, h * 0.86f)
-                quadTo(w * 0.14f, h * 0.82f, w * 0.12f, h * 0.60f)
-                quadTo(w * 0.10f, h * 0.46f, w * 0.20f, h * 0.36f)
-                lineTo(w * 0.24f, h * 0.38f)
-                quadTo(w * 0.20f, h * 0.50f, w * 0.23f, h * 0.62f)
-                quadTo(w * 0.24f, h * 0.80f, w * 0.36f, h * 0.85f)
-                close()
-            }
-            c.drawPath(trunk, p)
-            p.style = Paint.Style.STROKE
-            p.strokeCap = Paint.Cap.ROUND
-            fun branch(x1: Float, y1: Float, cx: Float, cy: Float, x2: Float, y2: Float) {
-                p.strokeWidth = w * 0.022f
-                c.drawPath(Path().apply {
-                    moveTo(w * x1, h * y1)
-                    quadTo(w * cx, h * cy, w * x2, h * y2)
-                }, p)
-            }
-            branch(0.18f, 0.42f, 0.10f, 0.30f, 0.00f, 0.29f)
-            branch(0.21f, 0.39f, 0.28f, 0.27f, 0.42f, 0.24f)
-            branch(0.18f, 0.48f, 0.34f, 0.40f, 0.52f, 0.41f)
-            branch(0.21f, 0.37f, 0.18f, 0.24f, 0.22f, 0.18f)
-            p.style = Paint.Style.FILL
-
-            // Blossom clusters
-            val clusters = arrayOf(
-                0.02f to 0.28f, 0.11f to 0.31f, 0.22f to 0.18f, 0.10f to 0.21f,
-                0.30f to 0.27f, 0.42f to 0.24f, 0.33f to 0.40f, 0.51f to 0.41f,
-                0.20f to 0.34f, 0.04f to 0.38f)
-            val colors = intArrayOf(petalColor(),
-                Color.rgb(235, 130, 175), Color.rgb(255, 205, 225))
-            for ((cx, cy) in clusters) {
-                repeat(130) {
-                    p.color = colors[r.nextInt(colors.size)]
-                    p.alpha = 190 + r.nextInt(65)
-                    val dx = (r.nextFloat() + r.nextFloat() - 1f) * w * 0.12f
-                    val dy = (r.nextFloat() + r.nextFloat() - 1f) * w * 0.09f
-                    c.drawCircle(w * cx + dx, h * cy + dy,
-                        w * (0.006f + r.nextFloat() * 0.01f), p)
-                }
-            }
+            c.drawColor(tint)
             return bitmap
         }
     }
