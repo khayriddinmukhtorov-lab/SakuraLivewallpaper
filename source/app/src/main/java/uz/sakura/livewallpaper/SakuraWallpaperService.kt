@@ -1,151 +1,189 @@
 package uz.sakura.livewallpaper
 
-import android.service.wallpaper.WallpaperService
-import android.view.SurfaceHolder
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.LinearGradient
-import android.graphics.Shader
-import android.graphics.Color
+import android.graphics.*
 import android.os.Handler
 import android.os.Looper
-import java.util.Calendar
+import android.service.wallpaper.WallpaperService
+import android.view.SurfaceHolder
 import kotlin.math.sin
+import kotlin.random.Random
 
 class SakuraWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = SakuraEngine()
 
     inner class SakuraEngine : Engine() {
         private val handler = Handler(Looper.getMainLooper())
-        private var visible = false
-        private var phase = 0f
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var visible = false
+        private var background: Bitmap? = null
+        private var time = 0f
+
+        // x, y: 0..1, speed, swing phase, size, angle
+        private val petals = List(60) { FloatArray(6) { Random.nextFloat() } }
+
         private val drawTask = object : Runnable {
             override fun run() {
                 drawFrame()
-                if (visible) handler.postDelayed(this, 80L)
+                if (visible) handler.postDelayed(this, 40L)
             }
         }
 
         override fun onVisibilityChanged(isVisible: Boolean) {
             visible = isVisible
             handler.removeCallbacks(drawTask)
-            if (visible) handler.post(drawTask)
+            if (visible) {
+                background = null
+                handler.post(drawTask)
+            }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            background = null
             drawFrame()
         }
 
-        override fun onDestroy() {
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             visible = false
             handler.removeCallbacks(drawTask)
-            super.onDestroy()
+            super.onSurfaceDestroyed(holder)
+        }
+
+        private fun petalColor(): Int {
+            val style = getSharedPreferences("sakura", MODE_PRIVATE).getInt("style", 0)
+            return if (style == 0) Color.rgb(255, 170, 200) else Color.rgb(215, 180, 240)
         }
 
         private fun drawFrame() {
-            val holder = surfaceHolder
             var canvas: Canvas? = null
             try {
-                canvas = holder.lockCanvas()
+                canvas = surfaceHolder.lockCanvas()
                 if (canvas != null) render(canvas)
             } catch (_: Exception) {
             } finally {
-                if (canvas != null) holder.unlockCanvasAndPost(canvas)
+                if (canvas != null) surfaceHolder.unlockCanvasAndPost(canvas)
             }
         }
 
         private fun render(c: Canvas) {
             val w = c.width.toFloat()
             val h = c.height.toFloat()
-            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val style = getSharedPreferences("sakura", MODE_PRIVATE).getInt("style", 0)
-            val night = hour < 6 || hour >= 21
-            val dawn = hour in 5..8
-            val evening = hour in 17..20
+            val bg = background ?: makeBackground(c.width, c.height).also { background = it }
+            c.drawBitmap(bg, 0f, 0f, null)
 
-            val top: Int
-            val bottom: Int
-            if (night) {
-                top = Color.rgb(8, 20, 55); bottom = Color.rgb(35, 55, 90)
-            } else if (dawn || evening) {
-                top = if (style == 0) Color.rgb(255, 155, 115) else Color.rgb(115, 170, 220)
-                bottom = if (style == 0) Color.rgb(255, 220, 155) else Color.rgb(185, 220, 235)
-            } else {
-                top = if (style == 0) Color.rgb(95, 175, 235) else Color.rgb(45, 145, 205)
-                bottom = if (style == 0) Color.rgb(210, 235, 245) else Color.rgb(155, 220, 230)
+            paint.color = petalColor()
+            for (p in petals) {
+                p[1] += 0.0012f + p[2] * 0.0018f
+                p[0] += 0.0004f + sin(time + p[3] * 6.28f) * 0.0012f
+                if (p[1] > 1.03f || p[0] > 1.05f) {
+                    p[0] = Random.nextFloat() * 0.75f
+                    p[1] = 0.15f + Random.nextFloat() * 0.2f
+                }
+                val s = w * (0.008f + p[4] * 0.010f)
+                val x = p[0] * w
+                val y = p[1] * h
+                c.save()
+                c.rotate(p[5] * 360f + time * 40f, x, y)
+                c.drawOval(x - s, y - s * 0.55f, x + s, y + s * 0.55f, paint)
+                c.restore()
             }
-            paint.shader = LinearGradient(0f, 0f, 0f, h * .72f, top, bottom, Shader.TileMode.CLAMP)
-            c.drawRect(0f, 0f, w, h, paint)
-            paint.shader = null
+            time += 0.04f
+        }
 
-            // Moon or sun follows the real time.
-            paint.color = if (night) Color.rgb(235, 240, 255) else Color.rgb(255, 220, 105)
-            val sunX = w * (0.18f + ((hour % 12) / 12f) * .64f)
-            val sunY = if (night) h * .17f else h * .22f
-            c.drawCircle(sunX, sunY, w * .055f, paint)
-            if (night) {
-                paint.color = Color.WHITE
-                for (i in 0..26) {
-                    val x = ((i * 73) % 997) / 997f * w
-                    val y = ((i * 47) % 487) / 700f * h
-                    c.drawCircle(x, y, if (i % 3 == 0) 2.2f else 1.2f, paint)
+        private fun makeBackground(width: Int, height: Int): Bitmap {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bitmap)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = Random(7)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+            // Night sky
+            p.shader = LinearGradient(0f, 0f, 0f, h,
+                Color.rgb(5, 8, 30), Color.rgb(45, 40, 90), Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, h, p)
+            p.shader = null
+
+            // Stars
+            p.color = Color.WHITE
+            repeat(150) {
+                p.alpha = 80 + r.nextInt(175)
+                c.drawCircle(r.nextFloat() * w, r.nextFloat() * h * 0.75f,
+                    w * (0.001f + r.nextFloat() * 0.002f), p)
+            }
+            p.alpha = 255
+
+            // Big moon with glow
+            val mx = w * 0.68f
+            val my = h * 0.24f
+            val mr = w * 0.23f
+            p.shader = RadialGradient(mx, my, mr * 2f,
+                Color.argb(130, 255, 245, 215), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            c.drawCircle(mx, my, mr * 2f, p)
+            p.shader = null
+            p.color = Color.rgb(255, 246, 220)
+            c.drawCircle(mx, my, mr, p)
+            p.color = Color.argb(45, 150, 130, 110)
+            c.drawCircle(mx - mr * 0.3f, my - mr * 0.2f, mr * 0.22f, p)
+            c.drawCircle(mx + mr * 0.35f, my + mr * 0.25f, mr * 0.16f, p)
+            c.drawCircle(mx - mr * 0.05f, my + mr * 0.5f, mr * 0.11f, p)
+
+            // Ground
+            p.color = Color.rgb(10, 12, 28)
+            val ground = Path().apply {
+                moveTo(0f, h * 0.83f)
+                quadTo(w * 0.4f, h * 0.80f, w, h * 0.90f)
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            }
+            c.drawPath(ground, p)
+
+            // Tree on the left
+            p.color = Color.rgb(35, 20, 30)
+            val trunk = Path().apply {
+                moveTo(0f, h * 0.86f)
+                quadTo(w * 0.14f, h * 0.82f, w * 0.12f, h * 0.60f)
+                quadTo(w * 0.10f, h * 0.46f, w * 0.20f, h * 0.36f)
+                lineTo(w * 0.24f, h * 0.38f)
+                quadTo(w * 0.20f, h * 0.50f, w * 0.23f, h * 0.62f)
+                quadTo(w * 0.24f, h * 0.80f, w * 0.36f, h * 0.85f)
+                close()
+            }
+            c.drawPath(trunk, p)
+            p.style = Paint.Style.STROKE
+            p.strokeCap = Paint.Cap.ROUND
+            fun branch(x1: Float, y1: Float, cx: Float, cy: Float, x2: Float, y2: Float) {
+                p.strokeWidth = w * 0.022f
+                c.drawPath(Path().apply {
+                    moveTo(w * x1, h * y1)
+                    quadTo(w * cx, h * cy, w * x2, h * y2)
+                }, p)
+            }
+            branch(0.18f, 0.42f, 0.10f, 0.30f, 0.00f, 0.29f)
+            branch(0.21f, 0.39f, 0.28f, 0.27f, 0.42f, 0.24f)
+            branch(0.18f, 0.48f, 0.34f, 0.40f, 0.52f, 0.41f)
+            branch(0.21f, 0.37f, 0.18f, 0.24f, 0.22f, 0.18f)
+            p.style = Paint.Style.FILL
+
+            // Blossom clusters
+            val clusters = arrayOf(
+                0.02f to 0.28f, 0.11f to 0.31f, 0.22f to 0.18f, 0.10f to 0.21f,
+                0.30f to 0.27f, 0.42f to 0.24f, 0.33f to 0.40f, 0.51f to 0.41f,
+                0.20f to 0.34f, 0.04f to 0.38f)
+            val colors = intArrayOf(petalColor(),
+                Color.rgb(235, 130, 175), Color.rgb(255, 205, 225))
+            for ((cx, cy) in clusters) {
+                repeat(130) {
+                    p.color = colors[r.nextInt(colors.size)]
+                    p.alpha = 190 + r.nextInt(65)
+                    val dx = (r.nextFloat() + r.nextFloat() - 1f) * w * 0.12f
+                    val dy = (r.nextFloat() + r.nextFloat() - 1f) * w * 0.09f
+                    c.drawCircle(w * cx + dx, h * cy + dy,
+                        w * (0.006f + r.nextFloat() * 0.01f), p)
                 }
             }
-
-            // Mountain silhouettes
-            paint.color = Color.rgb(65, 105, 125)
-            val mountain = android.graphics.Path().apply {
-                moveTo(0f, h*.52f); lineTo(w*.23f, h*.28f); lineTo(w*.42f, h*.51f)
-                lineTo(w*.64f, h*.32f); lineTo(w*.88f, h*.53f); lineTo(w, h*.43f)
-                lineTo(w, h*.72f); lineTo(0f, h*.72f); close()
-            }
-            c.drawPath(mountain, paint)
-
-            // Sakura tree trunk and branches
-            paint.color = Color.rgb(70, 55, 43)
-            paint.strokeWidth = w * .025f
-            c.drawLine(w*.12f, h*.69f, w*.19f, h*.35f, paint)
-            c.drawLine(w*.17f, h*.48f, w*.04f, h*.37f, paint)
-            c.drawLine(w*.16f, h*.44f, w*.31f, h*.32f, paint)
-            c.drawLine(w*.17f, h*.54f, w*.34f, h*.47f, paint)
-            paint.strokeWidth = 1f
-            val blossom = if (night) Color.rgb(180, 135, 195) else Color.rgb(255, 170, 200)
-            paint.color = blossom
-            for (i in 0..34) {
-                val x = w*(.04f + ((i*37)%310)/1000f)
-                val y = h*(.29f + ((i*29)%240)/1000f)
-                c.drawCircle(x, y, w*.025f, paint)
-            }
-
-            // River with animated ripples
-            paint.color = if (night) Color.rgb(35, 75, 125) else if (style == 0) Color.rgb(55, 165, 195) else Color.rgb(35, 135, 190)
-            val river = android.graphics.Path().apply {
-                moveTo(w*.42f, h*.53f); lineTo(w*.66f, h*.53f); lineTo(w, h)
-                lineTo(0f, h); close()
-            }
-            c.drawPath(river, paint)
-            paint.color = if (night) Color.rgb(180, 195, 225) else Color.rgb(220, 245, 240)
-            paint.strokeWidth = 2.5f
-            for (i in 0..14) {
-                val y = h*(.62f + i*.025f)
-                val x = w*(.16f + ((i*31)%70)/100f) + sin(phase + i)*w*.012f
-                c.drawLine(x, y, x+w*(.08f + (i%3)*.02f), y, paint)
-            }
-
-            // Small birds moving across the sky
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.4f
-            paint.color = if (night) Color.LTGRAY else Color.rgb(45, 45, 48)
-            for (i in 0..3) {
-                val x = ((phase*22 + i* w*.27f) % (w+60f)) - 30f
-                val y = h*(.20f + i*.045f)
-                c.drawArc(x, y, x+14f, y+10f, 200f, 140f, false, paint)
-                c.drawArc(x+12f, y, x+26f, y+10f, 200f, 140f, false, paint)
-            }
-            paint.style = Paint.Style.FILL
-            phase += .08f
+            return bitmap
         }
     }
 }
