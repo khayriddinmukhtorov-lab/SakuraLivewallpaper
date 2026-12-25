@@ -129,13 +129,23 @@ class NamozService : WallpaperService() {
                 c.drawCircle(w * ((i * 73) % 101) / 101f, h * ((i * 37) % 97) / 180f, w * 0.002f, p)
             }
             p.alpha = 255
-            val x = w * 0.8f
-            val y = h * 0.14f
-            p.color = if (night) 0xFFFFF3C4.toInt() else 0xFFFFE27A.toInt()
-            c.drawCircle(x, y, w * 0.08f, p)
-            if (night) {
-                p.color = top.toInt()
-                c.drawCircle(x - w * 0.035f, y - w * 0.015f, w * 0.072f, p)
+            val day = now >= times[1] && now < times[4]
+            if (day) {
+                val k = (now - times[1]).toFloat() / (times[4] - times[1])
+                val x = w * (0.10f + 0.80f * k)
+                val y = h * (0.15f - 0.07f * sin(k * 3.14f))
+                p.shader = RadialGradient(x, y, w * 0.16f, 0xAAFFE9A0.toInt(),
+                    Color.TRANSPARENT, Shader.TileMode.CLAMP)
+                c.drawCircle(x, y, w * 0.16f, p)
+                p.shader = null
+                p.color = 0xFFFFE27A.toInt()
+                c.drawCircle(x, y, w * 0.06f, p)
+            } else {
+                val moon = Path().apply { addCircle(w * 0.84f, h * 0.12f, w * 0.07f, Path.Direction.CW) }
+                val cut = Path().apply { addCircle(w * 0.81f, h * 0.112f, w * 0.062f, Path.Direction.CW) }
+                moon.op(cut, Path.Op.DIFFERENCE)
+                p.color = 0xFFFFF3C4.toInt()
+                c.drawPath(moon, p)
             }
 
             drawMosque(c, w, h, night)
@@ -167,6 +177,18 @@ class NamozService : WallpaperService() {
                 c.drawRect(w * (cx - 0.035f), h * 0.70f, w * (cx + 0.035f), base, p)
                 c.drawRect(w * (cx - 0.055f), h * 0.73f, w * (cx + 0.055f), h * 0.74f, p)
                 dome(w * cx, h * 0.70f, w * 0.045f)
+            }
+            p.color = 0xFFE9B949.toInt()
+            for ((cx, y) in listOf(0.5f to h * 0.80f - w * 0.289f,
+                0.10f to h * 0.70f - w * 0.0765f, 0.90f to h * 0.70f - w * 0.0765f)) {
+                c.drawRect(w * cx - w * 0.004f, y - w * 0.04f, w * cx + w * 0.004f, y + w * 0.01f, p)
+                c.drawCircle(w * cx, y - w * 0.05f, w * 0.014f, p)
+            }
+            val month = Calendar.getInstance().get(Calendar.MONTH)
+            if (month == 11 || month < 2) {
+                p.color = 0xFFEAF2FF.toInt()
+                c.drawRoundRect(0f, base - h * 0.004f, w, base + h * 0.006f, 20f, 20f, p)
+                c.drawRoundRect(w * 0.22f, h * 0.797f, w * 0.78f, h * 0.805f, 20f, 20f, p)
             }
             p.color = if (night) 0xFFFFC95C.toInt() else 0xFF8FB8C8.toInt()
             for (i in 0..4) {
@@ -223,7 +245,14 @@ class NamozService : WallpaperService() {
             p.color = Color.WHITE
             p.setShadowLayer(8f, 0f, 2f, Color.BLACK)
             p.textSize = w * 0.14f
-            c.drawText(clock(now), w * 0.40f, h * 0.17f, p)
+            c.drawText(clock(now), w / 2, h * 0.20f, p)
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tashkent"))
+            val week = arrayOf("Yakshanba", "Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba")
+            val months = arrayOf("yanvar", "fevral", "mart", "aprel", "may", "iyun",
+                "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr")
+            p.textSize = w * 0.038f
+            c.drawText("${week[cal.get(Calendar.DAY_OF_WEEK) - 1]}, ${cal.get(Calendar.DAY_OF_MONTH)}-${months[cal.get(Calendar.MONTH)]} • Shahrisabz",
+                w / 2, h * 0.075f + w * 0.02f, p)
             p.textSize = w * 0.045f
             c.drawText("${NAMES[next]}gacha ${left / 60} soat ${left % 60} daqiqa", w / 2, h * 0.24f, p)
             if (updated > 0) {
@@ -245,6 +274,11 @@ class NamozService : WallpaperService() {
             for (i in 0..5) {
                 val y = h * (0.33f + i * 0.047f)
                 p.color = if (i == next) 0xFFFFD45A.toInt() else Color.WHITE
+                if (i == next) {
+                    p.color = 0x33FFD45A
+                    c.drawRoundRect(w * 0.11f, y - w * 0.065f, w * 0.89f, y + w * 0.033f, 24f, 24f, p)
+                    p.color = 0xFFFFD45A.toInt()
+                }
                 p.textAlign = Paint.Align.LEFT
                 c.drawText(NAMES[i], w * 0.15f, y, p)
                 p.textAlign = Paint.Align.RIGHT
