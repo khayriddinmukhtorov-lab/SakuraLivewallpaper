@@ -109,7 +109,7 @@ class NamozService : WallpaperService() {
             val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
             val times = prayerTimes(cal.get(Calendar.DAY_OF_YEAR))
             val season = (cal.get(Calendar.MONTH) + 1) % 12 / 3  // 0 winter .. 3 autumn
-            val night = now < times[0] || now >= times[5]
+            val night = now < times[0] || now >= times[4] + 30
 
             val (top, bottom) = when {
                 night -> 0xFF050A24 to 0xFF25305E
