@@ -48,14 +48,19 @@ class NamozService : WallpaperService() {
 
     inner class NamozEngine : Engine() {
         private val handler = Handler(Looper.getMainLooper())
-        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private var visible = false
         private var t = 0f
-        @Volatile private var code = -1  // WMO weather code, -1 = unknown
+        private var season = -1  // 0 winter, 1 spring, 2 summer, 3 autumn
+        @Volatile private var code = -1
         @Volatile private var temp = 0
+        @Volatile private var wind = 0  // km/h
         @Volatile private var updated = 0L
         private var tried = 0L
-        private val drops = List(90) { FloatArray(3) { Random.nextFloat() } }
+        private val drops = List(45) { FloatArray(3) { Random.nextFloat() } }
+        private val cache = HashMap<Int, Bitmap>()
+        private val images = intArrayOf(R.drawable.bg_bomdod, R.drawable.bg_tong,
+            R.drawable.bg_kun, R.drawable.bg_asr, R.drawable.bg_shom, R.drawable.bg_tun)
         private val task = object : Runnable {
             override fun run() {
                 draw()
@@ -72,34 +77,72 @@ class NamozService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             visible = false
             handler.removeCallbacks(task)
+            cache.clear()
             super.onSurfaceDestroyed(holder)
+        }
+
+        private fun draw() {
+            val c = surfaceHolder.lockCanvas() ?: return
+            try { render(c) } finally { surfaceHolder.unlockCanvasAndPost(c) }
+        }
+
+        private fun picture(i: Int) = cache.getOrPut(i) {
+            val source = BitmapFactory.decodeResource(resources, images[i])
+            if (season == 0 || season == 3) recolor(source) else source
+        }
+
+        // Green leaves and grass turn snowy in winter and golden in autumn
+        private fun recolor(source: Bitmap): Bitmap {
+            val w = source.width
+            val h = source.height
+            val px = IntArray(w * h)
+            source.getPixels(px, 0, w, 0, 0, w, h)
+            for (i in px.indices) {
+                val r = Color.red(px[i])
+                val g = Color.green(px[i])
+                val b = Color.blue(px[i])
+                if (g > b + 12 && g > r * 0.9f) {
+                    px[i] = if (season == 0) {
+                        val v = (g * 0.75f + 70).toInt().coerceAtMost(255)
+                        Color.rgb((v * 0.90f).toInt(), (v * 0.95f).toInt(), v)
+                    } else {
+                        Color.rgb((g * 1.15f + 20).toInt().coerceAtMost(255), (g * 0.68f).toInt(), b / 2)
+                    }
+                }
+            }
+            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
         }
 
         private fun loadWeather() {
             val time = System.currentTimeMillis()
-            // Every 30 minutes; after a failure, retry in 2 minutes
             if (time - updated < 1_800_000 || time - tried < 120_000) return
             tried = time
             thread {
                 try {
-                    val con = URL("https://api.open-meteo.com/v1/forecast?latitude=$LAT&longitude=$LON&current=temperature_2m,weather_code")
+                    val con = URL("https://api.open-meteo.com/v1/forecast?latitude=$LAT&longitude=$LON&current=temperature_2m,weather_code,wind_speed_10m")
                         .openConnection() as HttpURLConnection
                     con.connectTimeout = 10000
                     con.readTimeout = 10000
-                    val now = JSONObject(con.inputStream.bufferedReader().use { it.readText() })
+                    val json = JSONObject(con.inputStream.bufferedReader().use { it.readText() })
                         .getJSONObject("current")
-                    temp = now.getDouble("temperature_2m").roundToInt()
-                    code = now.getInt("weather_code")
+                    temp = json.getDouble("temperature_2m").roundToInt()
+                    code = json.getInt("weather_code")
+                    wind = json.getDouble("wind_speed_10m").roundToInt()
                     updated = System.currentTimeMillis()
                 } catch (_: Exception) {
                 }
             }
         }
 
-        private fun draw() {
-            loadWeather()
-            val c = surfaceHolder.lockCanvas() ?: return
-            try { render(c) } finally { surfaceHolder.unlockCanvasAndPost(c) }
+        // Fill the screen without stretching
+        private fun background(c: Canvas, i: Int, alpha: Int) {
+            val b = picture(i)
+            val s = maxOf(c.width.toFloat() / b.width, c.height.toFloat() / b.height)
+            val x = (c.width - b.width * s) / 2
+            val y = (c.height - b.height * s) / 2
+            p.alpha = alpha
+            c.drawBitmap(b, null, RectF(x, y, x + b.width * s, y + b.height * s), p)
+            p.alpha = 255
         }
 
         private fun render(c: Canvas) {
@@ -108,181 +151,143 @@ class NamozService : WallpaperService() {
             val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tashkent"))
             val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
             val times = prayerTimes(cal.get(Calendar.DAY_OF_YEAR))
-            val season = (cal.get(Calendar.MONTH) + 1) % 12 / 3  // 0 winter .. 3 autumn
-            val night = now < times[0] || now >= times[4] + 30
-
-            val (top, bottom) = when {
-                night -> 0xFF050A24 to 0xFF25305E
-                now < times[1] -> 0xFF283B72 to 0xFFF2A085
-                now < times[3] -> 0xFF2F86D6 to 0xFFBFE4F7
-                now < times[4] -> 0xFF4C72B8 to 0xFFF6CB82
-                else -> 0xFF39245E to 0xFFF07248
-            }
-            p.shader = LinearGradient(0f, 0f, 0f, h, top.toInt(), bottom.toInt(), Shader.TileMode.CLAMP)
-            c.drawRect(0f, 0f, w, h, p)
-            p.shader = null
-
-            // Stars, then sun or crescent
-            p.color = Color.WHITE
-            if (night) for (i in 0..99) {
-                p.alpha = (150 + 100 * sin(t + i)).toInt().coerceIn(0, 255)
-                c.drawCircle(w * ((i * 73) % 101) / 101f, h * ((i * 37) % 97) / 180f, w * 0.002f, p)
-            }
-            p.alpha = 255
-            val day = now >= times[1] && now < times[4]
-            if (day) {
-                val k = (now - times[1]).toFloat() / (times[4] - times[1])
-                val x = w * (0.10f + 0.80f * k)
-                val y = h * (0.15f - 0.07f * sin(k * 3.14f))
-                p.shader = RadialGradient(x, y, w * 0.16f, 0xAAFFE9A0.toInt(),
-                    Color.TRANSPARENT, Shader.TileMode.CLAMP)
-                c.drawCircle(x, y, w * 0.16f, p)
-                p.shader = null
-                p.color = 0xFFFFE27A.toInt()
-                c.drawCircle(x, y, w * 0.06f, p)
-            } else {
-                val moon = Path().apply { addCircle(w * 0.84f, h * 0.12f, w * 0.07f, Path.Direction.CW) }
-                val cut = Path().apply { addCircle(w * 0.81f, h * 0.112f, w * 0.062f, Path.Direction.CW) }
-                moon.op(cut, Path.Op.DIFFERENCE)
-                p.color = 0xFFFFF3C4.toInt()
-                c.drawPath(moon, p)
+            loadWeather()
+            val current = (cal.get(Calendar.MONTH) + 1) % 12 / 3
+            if (current != season) {
+                season = current
+                cache.clear()
             }
 
-            drawMosque(c, w, h, night)
-            val fresh = code >= 0 && System.currentTimeMillis() - updated < 10_800_000
-            if (fresh) drawSky(c, w, h) else drawWeather(c, w, h, season)
-            drawTable(c, w, h, now, times)
+            // When each picture starts
+            val start = intArrayOf(times[0], times[1] - 15, times[1] + 100,
+                times[3], times[4] - 25, times[5])
+            var scene = 5
+            for (i in 0..5) if (now >= start[i]) scene = i
+            val next = (scene + 1) % 6
+            val wait = (start[next] - now + 1440) % 1440
+            cache.keys.retainAll(setOf(scene, next))
+            background(c, scene, 255)
+            if (wait <= 10) background(c, next, (11 - wait) * 23)  // slow cross-fade
+
+            drawWeather(c, w, h)
+            drawText(c, w, h, now, times, cal)
             t += 0.04f
         }
 
-        private fun drawMosque(c: Canvas, w: Float, h: Float, night: Boolean) {
-            val base = h * 0.90f
-            val wall = if (night) 0xFF0C1230.toInt() else 0xFF1E3A52.toInt()
-            fun dome(cx: Float, y: Float, r: Float) {
-                p.color = wall
-                val path = Path().apply {
-                    moveTo(cx - r, y)
-                    cubicTo(cx - r * 1.3f, y - r, cx - r * 0.2f, y - r * 1.2f, cx, y - r * 1.7f)
-                    cubicTo(cx + r * 0.2f, y - r * 1.2f, cx + r * 1.3f, y - r, cx + r, y)
-                    close()
-                }
-                c.drawPath(path, p)
+        private fun drawWeather(c: Canvas, w: Float, h: Float) {
+            val fresh = code >= 0 && System.currentTimeMillis() - updated < 10_800_000
+            var sky = if (fresh) code else -1
+            var air = if (fresh) wind else 8
+            // The preview screen shows every kind of weather, 5 seconds each
+            if (isPreview) {
+                val demo = (System.currentTimeMillis() / 5000 % 6).toInt()
+                sky = intArrayOf(3, 63, 73, 95, 45, 0)[demo]
+                air = if (demo == 5) 40 else 12
             }
-            p.color = wall
-            c.drawRect(0f, base, w, h, p)
-            c.drawRect(w * 0.22f, h * 0.80f, w * 0.78f, base, p)
-            dome(w * 0.5f, h * 0.80f, w * 0.17f)
-            for (cx in floatArrayOf(0.10f, 0.90f)) {
-                p.color = wall
-                c.drawRect(w * (cx - 0.035f), h * 0.70f, w * (cx + 0.035f), base, p)
-                c.drawRect(w * (cx - 0.055f), h * 0.73f, w * (cx + 0.055f), h * 0.74f, p)
-                dome(w * cx, h * 0.70f, w * 0.045f)
-            }
-            p.color = 0xFFE9B949.toInt()
-            for ((cx, y) in listOf(0.5f to h * 0.80f - w * 0.289f,
-                0.10f to h * 0.70f - w * 0.0765f, 0.90f to h * 0.70f - w * 0.0765f)) {
-                c.drawRect(w * cx - w * 0.004f, y - w * 0.04f, w * cx + w * 0.004f, y + w * 0.01f, p)
-                c.drawCircle(w * cx, y - w * 0.05f, w * 0.014f, p)
-            }
-            val month = Calendar.getInstance().get(Calendar.MONTH)
-            if (month == 11 || month < 2) {
-                p.color = 0xFFEAF2FF.toInt()
-                c.drawRoundRect(0f, base - h * 0.004f, w, base + h * 0.006f, 20f, 20f, p)
-                c.drawRoundRect(w * 0.22f, h * 0.797f, w * 0.78f, h * 0.805f, 20f, 20f, p)
-            }
-            p.color = if (night) 0xFFFFC95C.toInt() else 0xFF8FB8C8.toInt()
-            for (i in 0..4) {
-                val left = w * (0.27f + i * 0.10f)
-                c.drawRoundRect(left, h * 0.83f, left + w * 0.06f, h * 0.88f, w * 0.03f, w * 0.03f, p)
-            }
-        }
+            val rain = sky in 51..67 || sky in 80..82 || sky >= 95
+            val snow = sky in 71..77 || sky in 85..86
+            val slant = (air / 40f).coerceAtMost(1f)
 
-        private fun drawWeather(c: Canvas, w: Float, h: Float, season: Int) {
-            val color = intArrayOf(Color.WHITE, 0xFFFFB3CF.toInt(), 0xFFFFF2A8.toInt(), 0xFFE08A32.toInt())
-            p.color = color[season]
-            for ((i, d) in drops.withIndex()) {
-                if (season == 2 && i > 25) break  // summer: only a few light specks
-                val speed = floatArrayOf(0.05f, 0.04f, -0.015f, 0.07f)[season]
-                val y = ((d[1] + t * speed * (0.5f + d[2])) % 1f + 1f) % 1f * h
-                val x = d[0] * w + sin(t + i) * w * 0.02f
-                val r = w * (0.003f + d[2] * 0.006f)
-                if (season == 0 || season == 2) c.drawCircle(x, y, r, p)
-                else c.drawOval(x - r * 1.6f, y - r, x + r * 1.6f, y + r, p)
-            }
-        }
-
-        private fun drawSky(c: Canvas, w: Float, h: Float) {
-            val rain = code in 51..67 || code in 80..82 || code >= 95
-            val snow = code in 71..77 || code in 85..86
-            if (code >= 2) {  // clouds
-                p.color = if (rain || code >= 95) 0xCC5A6478.toInt() else 0x99E6EAF2.toInt()
-                for (i in 0..4) {
-                    val x = ((i * 0.27f + t * 0.006f) % 1.4f - 0.2f) * w
-                    val y = h * (0.05f + (i % 3) * 0.035f)
-                    c.drawCircle(x, y, w * 0.07f, p)
-                    c.drawCircle(x + w * 0.08f, y - w * 0.03f, w * 0.09f, p)
-                    c.drawCircle(x + w * 0.17f, y, w * 0.065f, p)
+            if (sky >= 2) {
+                // Overcast shade and drifting clouds
+                c.drawColor(if (rain) 0x50202838 else 0x28404858)
+                p.color = if (rain) 0x66707C90 else 0x66F0F4FF
+                p.maskFilter = BlurMaskFilter(w * 0.04f, BlurMaskFilter.Blur.NORMAL)
+                for (i in 0..5) {
+                    val x = ((i * 0.31f + t * (0.004f + slant * 0.02f)) % 1.6f - 0.3f) * w
+                    val y = h * (0.04f + (i % 3) * 0.05f)
+                    c.drawOval(x, y, x + w * 0.36f, y + w * 0.11f, p)
+                    c.drawCircle(x + w * 0.17f, y + w * 0.02f, w * 0.085f, p)
                 }
+                p.maskFilter = null
             }
+            if (sky in 45..48) c.drawColor(0x55C8D0DC)  // fog
+
             if (rain) {
-                p.color = 0xAAB8D4FF.toInt()
+                p.color = 0xAAC4DCFF.toInt()
                 p.strokeWidth = w * 0.003f
-                for (d in drops) {
-                    val y = ((d[1] + t * (0.5f + d[2] * 0.3f)) % 1f) * h
-                    c.drawLine(d[0] * w, y, d[0] * w - w * 0.008f, y + h * 0.025f, p)
+                for (i in 0..129) {
+                    val y = (((i * 37) % 97) / 97f + t * (0.55f + (i % 5) * 0.05f)) % 1f
+                    val x = w * ((((i * 73) % 131) / 100f + y * slant * 0.4f) % 1.3f - 0.15f)
+                    c.drawLine(x, y * h, x + w * (0.004f + slant * 0.02f), y * h + h * 0.025f, p)
+                }
+                // Lightning flash every few seconds
+                if (sky >= 95 && t % 7f < 0.25f) c.drawColor(0x66FFFFFF)
+            } else {
+                // Snow, or the season's petals, light specks and leaves, blown by the wind
+                val kind = if (snow) 0 else season
+                p.color = intArrayOf(Color.WHITE, 0xFFFFC4DA.toInt(), 0xFFFFF2A8.toInt(), 0xFFE08A32.toInt())[kind]
+                for ((i, d) in drops.withIndex()) {
+                    if (kind == 2 && i > 18) break
+                    val speed = floatArrayOf(0.04f, 0.035f, -0.012f, 0.06f)[kind]
+                    val y = ((d[1] + t * speed * (0.5f + d[2])) % 1f + 1f) % 1f * h
+                    val x = ((d[0] + t * slant * 0.12f * (0.5f + d[2])) % 1f) * w + sin(t + i) * w * 0.02f
+                    val r = w * (0.002f + d[2] * 0.004f)
+                    p.alpha = 210
+                    if (kind == 0 || kind == 2) c.drawCircle(x, y, r, p)
+                    else c.drawOval(x - r * 1.8f, y - r, x + r * 1.8f, y + r, p)
+                }
+                p.alpha = 255
+            }
+            if (air >= 25) {  // wind streaks
+                p.color = 0x55FFFFFF
+                p.strokeWidth = w * 0.004f
+                for (i in 0..7) {
+                    val x = ((i * 0.23f + t * 0.25f) % 1.5f - 0.25f) * w
+                    val y = h * (0.28f + i * 0.055f) + sin(t * 3 + i) * h * 0.006f
+                    c.drawLine(x, y, x + w * 0.14f, y - h * 0.003f, p)
                 }
             }
-            if (snow) drawWeather(c, w, h, 0)
         }
 
-        private fun drawTable(c: Canvas, w: Float, h: Float, now: Int, times: IntArray) {
+        private fun drawText(c: Canvas, w: Float, h: Float, now: Int, times: IntArray, cal: Calendar) {
             fun clock(m: Int) = "%02d:%02d".format(m / 60, m % 60)
-            // Next prayer (sunrise is not a prayer)
             val next = intArrayOf(0, 2, 3, 4, 5).firstOrNull { times[it] > now } ?: 0
             val left = (times[next] - now + 1440) % 1440
-
-            p.textAlign = Paint.Align.CENTER
-            p.color = Color.WHITE
-            p.setShadowLayer(8f, 0f, 2f, Color.BLACK)
-            p.textSize = w * 0.14f
-            c.drawText(clock(now), w / 2, h * 0.20f, p)
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tashkent"))
             val week = arrayOf("Yakshanba", "Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba")
             val months = arrayOf("yanvar", "fevral", "mart", "aprel", "may", "iyun",
                 "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr")
+
+            p.textAlign = Paint.Align.CENTER
+            p.color = Color.WHITE
+            p.setShadowLayer(14f, 0f, 3f, Color.BLACK)
+            p.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            p.textSize = w * 0.19f
+            c.drawText(clock(now), w / 2, h * 0.165f, p)
+            p.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             p.textSize = w * 0.038f
             c.drawText("${week[cal.get(Calendar.DAY_OF_WEEK) - 1]}, ${cal.get(Calendar.DAY_OF_MONTH)}-${months[cal.get(Calendar.MONTH)]} • Shahrisabz",
-                w / 2, h * 0.075f + w * 0.02f, p)
+                w / 2, h * 0.195f, p)
             p.textSize = w * 0.045f
-            c.drawText("${NAMES[next]}gacha ${left / 60} soat ${left % 60} daqiqa", w / 2, h * 0.24f, p)
-            if (updated > 0) {
-                val sky = when {
-                    code == 0 -> "Ochiq"
-                    code <= 3 -> "Bulutli"
-                    code <= 48 -> "Tuman"
-                    code in 71..77 || code in 85..86 -> "Qor"
-                    code >= 95 -> "Momaqaldiroq"
-                    else -> "Yomg‘ir"
-                }
-                c.drawText("Shahrisabz  $temp°C  $sky", w / 2, h * 0.265f, p)
+            c.drawText("${NAMES[next]}gacha ${left / 60} soat ${left % 60} daqiqa", w / 2, h * 0.232f, p)
+            val seasons = arrayOf("Qish", "Bahor", "Yoz", "Kuz")
+            val sky = when {
+                updated == 0L -> ""
+                code == 0 -> "Ochiq"
+                code <= 3 -> "Bulutli"
+                code <= 48 -> "Tuman"
+                code in 71..77 || code in 85..86 -> "Qor"
+                code >= 95 -> "Momaqaldiroq"
+                else -> "Yomg‘ir"
             }
+            p.textSize = w * 0.034f
+            c.drawText(if (updated == 0L) seasons[season] else "${seasons[season]}  •  $temp°C  $sky  •  Shamol $wind km/soat",
+                w / 2, h * 0.262f, p)
             p.clearShadowLayer()
 
-            p.color = 0x99000000.toInt()
-            c.drawRoundRect(w * 0.08f, h * 0.28f, w * 0.92f, h * 0.59f, 40f, 40f, p)
-            p.textSize = w * 0.05f
+            // Compact table: two rows of three
+            val top = h * 0.75f
+            p.color = 0x8006122E.toInt()
+            c.drawRoundRect(w * 0.12f, top, w * 0.88f, top + h * 0.092f, 36f, 36f, p)
             for (i in 0..5) {
-                val y = h * (0.33f + i * 0.047f)
-                p.color = if (i == next) 0xFFFFD45A.toInt() else Color.WHITE
-                if (i == next) {
-                    p.color = 0x33FFD45A
-                    c.drawRoundRect(w * 0.11f, y - w * 0.065f, w * 0.89f, y + w * 0.033f, 24f, 24f, p)
-                    p.color = 0xFFFFD45A.toInt()
-                }
-                p.textAlign = Paint.Align.LEFT
-                c.drawText(NAMES[i], w * 0.15f, y, p)
-                p.textAlign = Paint.Align.RIGHT
-                c.drawText(clock(times[i]), w * 0.85f, y, p)
+                val x = w * (0.25f + (i % 3) * 0.25f)
+                val y = top + h * (0.021f + (i / 3) * 0.043f)
+                p.color = if (i == next) 0xFFFFD45A.toInt() else 0xFFCFE0FF.toInt()
+                p.textSize = w * 0.027f
+                c.drawText(NAMES[i], x, y, p)
+                if (i != next) p.color = Color.WHITE
+                p.textSize = w * 0.037f
+                c.drawText(clock(times[i]), x, y + h * 0.018f, p)
             }
         }
     }
