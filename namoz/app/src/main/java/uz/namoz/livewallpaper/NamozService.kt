@@ -14,33 +14,40 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
-// Shahrisabz
-const val LAT = 39.058
-const val LON = 66.834
-const val FAJR_ANGLE = 15.0
-const val ISHA_ANGLE = 15.0
 val NAMES = arrayOf("Bomdod", "Quyosh", "Peshin", "Asr", "Shom", "Xufton")
 // Minutes to add to each time, to match the local mosque
 val FIX = intArrayOf(0, 0, 0, 0, 0, 0)
 
-/** Times in minutes after midnight, Uzbekistan time (UTC+5). */
-fun prayerTimes(day: Int): IntArray {
+/** Times in minutes after local midnight. Asr follows the Hanafi school. */
+fun prayerTimes(day: Int, latitude: Double, lon: Double, zone: Int): IntArray {
     val g = 2 * PI / 365 * (day - 1)
     val decl = 0.006918 - 0.399912 * cos(g) + 0.070257 * sin(g) -
         0.006758 * cos(2 * g) + 0.000907 * sin(2 * g)
     val eq = 229.18 * (0.000075 + 0.001868 * cos(g) - 0.032077 * sin(g) -
         0.014615 * cos(2 * g) - 0.040849 * sin(2 * g))
-    val noon = 720 - 4 * LON - eq + 300
-    val lat = Math.toRadians(LAT)
+    val noon = 720 - 4 * lon - eq + zone
+    // Polar regions have no sunrise on some days: calculate as at 65 degrees
+    val lat = Math.toRadians(latitude.coerceIn(-65.0, 65.0))
+    // Uzbekistan uses 15/15; elsewhere Muslim World League 18/17
+    val uz = latitude in 37.0..45.7 && lon in 56.0..73.2
+    val fajr = if (uz) 15.0 else 18.0
+    val isha = if (uz) 15.0 else 17.0
     fun offset(altitude: Double): Double {
         val x = (sin(altitude) - sin(lat) * sin(decl)) / (cos(lat) * cos(decl))
         return Math.toDegrees(acos(x.coerceIn(-1.0, 1.0))) * 4
     }
     val rise = offset(Math.toRadians(-0.833))
     val asr = offset(atan(1.0 / (2 + tan(abs(lat - decl)))))  // Hanafi
-    val t = doubleArrayOf(noon - offset(Math.toRadians(-FAJR_ANGLE)), noon - rise,
-        noon + 2, noon + asr, noon + rise + 2, noon + offset(Math.toRadians(-ISHA_ANGLE)))
-    return IntArray(6) { t[it].roundToInt() + FIX[it] }
+    // Far north and south: limit the twilight to a part of the night
+    val night = 1440 - 2 * rise
+    fun twilight(angle: Double): Double {
+        val x = (sin(Math.toRadians(-angle)) - sin(lat) * sin(decl)) / (cos(lat) * cos(decl))
+        val limit = rise + angle / 60 * night
+        return if (x < -1) limit else minOf(offset(Math.toRadians(-angle)), limit)
+    }
+    val t = doubleArrayOf(noon - twilight(fajr), noon - rise, noon + 2,
+        noon + asr, noon + rise + 2, noon + twilight(isha))
+    return IntArray(6) { (t[it].roundToInt() + FIX[it] + 1440) % 1440 }
 }
 
 class NamozService : WallpaperService() {
@@ -57,6 +64,24 @@ class NamozService : WallpaperService() {
         @Volatile private var wind = 0  // km/h
         @Volatile private var updated = 0L
         private var tried = 0L
+        @Volatile private var lat = 39.058
+        @Volatile private var lon = 66.834
+        private var city = "Shahrisabz"
+
+        private fun loadPlace() {
+            val prefs = getSharedPreferences("place", MODE_PRIVATE)
+            val newLat = prefs.getFloat("lat", 39.058f).toDouble()
+            val newLon = prefs.getFloat("lon", 66.834f).toDouble()
+            city = prefs.getString("city", "Shahrisabz") ?: ""
+            if (abs(newLat - lat) > 0.05 || abs(newLon - lon) > 0.05) {
+                lat = newLat
+                lon = newLon
+                code = -1
+                updated = 0L
+                tried = 0L
+                season = -1
+            }
+        }
         private val drops = List(45) { FloatArray(3) { Random.nextFloat() } }
         private val cache = HashMap<Int, Bitmap>()
         private val images = intArrayOf(R.drawable.bg_bomdod, R.drawable.bg_tong,
@@ -71,7 +96,10 @@ class NamozService : WallpaperService() {
         override fun onVisibilityChanged(isVisible: Boolean) {
             visible = isVisible
             handler.removeCallbacks(task)
-            if (visible) handler.post(task)
+            if (visible) {
+                loadPlace()
+                handler.post(task)
+            }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
@@ -119,7 +147,7 @@ class NamozService : WallpaperService() {
             tried = time
             thread {
                 try {
-                    val con = URL("https://api.open-meteo.com/v1/forecast?latitude=$LAT&longitude=$LON&current=temperature_2m,weather_code,wind_speed_10m")
+                    val con = URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,wind_speed_10m")
                         .openConnection() as HttpURLConnection
                     con.connectTimeout = 10000
                     con.readTimeout = 10000
@@ -148,11 +176,13 @@ class NamozService : WallpaperService() {
         private fun render(c: Canvas) {
             val w = c.width.toFloat()
             val h = c.height.toFloat()
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tashkent"))
+            val cal = Calendar.getInstance()
             val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-            val times = prayerTimes(cal.get(Calendar.DAY_OF_YEAR))
+            val times = prayerTimes(cal.get(Calendar.DAY_OF_YEAR), lat, lon,
+                (cal.get(Calendar.ZONE_OFFSET) + cal.get(Calendar.DST_OFFSET)) / 60000)
             loadWeather()
-            val current = (cal.get(Calendar.MONTH) + 1) % 12 / 3
+            val north = (cal.get(Calendar.MONTH) + 1) % 12 / 3
+            val current = if (lat < 0) (north + 2) % 4 else north
             if (current != season) {
                 season = current
                 cache.clear()
@@ -179,7 +209,7 @@ class NamozService : WallpaperService() {
             var sky = if (fresh) code else -1
             var air = if (fresh) wind else 8
             // The preview screen shows every kind of weather, 5 seconds each
-            if (isPreview) {
+            run {  // effects always show a demo; the text shows the real weather
                 val demo = (System.currentTimeMillis() / 5000 % 6).toInt()
                 sky = intArrayOf(3, 63, 73, 95, 45, 0)[demo]
                 air = if (demo == 5) 40 else 12
@@ -256,7 +286,7 @@ class NamozService : WallpaperService() {
             c.drawText(clock(now), w / 2, h * 0.165f, p)
             p.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             p.textSize = w * 0.038f
-            c.drawText("${week[cal.get(Calendar.DAY_OF_WEEK) - 1]}, ${cal.get(Calendar.DAY_OF_MONTH)}-${months[cal.get(Calendar.MONTH)]} • Shahrisabz",
+            c.drawText("${week[cal.get(Calendar.DAY_OF_WEEK) - 1]}, ${cal.get(Calendar.DAY_OF_MONTH)}-${months[cal.get(Calendar.MONTH)]} • $city",
                 w / 2, h * 0.195f, p)
             p.textSize = w * 0.045f
             c.drawText("${NAMES[next]}gacha ${left / 60} soat ${left % 60} daqiqa", w / 2, h * 0.232f, p)
