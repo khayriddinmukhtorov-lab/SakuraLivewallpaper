@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.concurrent.thread
@@ -32,11 +33,20 @@ class MainActivity : Activity() {
             text = label
             setOnClickListener { action() }
         }
+        val name = EditText(this).apply { hint = "Shahar nomi, masalan: Shahrisabz" }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             addView(status)
             addView(button("Joylashuvni aniqlash") { locate() })
+            addView(name)
+            addView(button("Nomni saqlash") {
+                val city = name.text.toString().trim()
+                if (city.isNotEmpty()) {
+                    getSharedPreferences("place", MODE_PRIVATE).edit().putString("city", city).apply()
+                    status.text = "Joylashuv: $city"
+                }
+            })
             addView(button("Jonli fonni o‘rnatish") {
                 startActivity(Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
                     WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
@@ -68,7 +78,7 @@ class MainActivity : Activity() {
         thread {
             val city = try {
                 Geocoder(this).getFromLocation(location.latitude, location.longitude, 1)
-                    ?.firstOrNull()?.let { it.subAdminArea ?: it.locality ?: it.adminArea }
+                    ?.firstOrNull()?.let { it.locality ?: it.subAdminArea ?: it.adminArea }
             } catch (_: Exception) {
                 null
             } ?: "%.2f, %.2f".format(location.latitude, location.longitude)
