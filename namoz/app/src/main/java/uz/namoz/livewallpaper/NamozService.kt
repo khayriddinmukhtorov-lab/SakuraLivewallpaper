@@ -209,7 +209,7 @@ class NamozService : WallpaperService() {
             var sky = if (fresh) code else -1
             var air = if (fresh) wind else 8
             // The preview screen shows every kind of weather, 5 seconds each
-            run {  // effects always show a demo; the text shows the real weather
+            if (isPreview) {
                 val demo = (System.currentTimeMillis() / 5000 % 6).toInt()
                 sky = intArrayOf(3, 63, 73, 95, 45, 0)[demo]
                 air = if (demo == 5) 40 else 12
