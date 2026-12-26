@@ -68,7 +68,7 @@ class MainActivity : Activity() {
         thread {
             val city = try {
                 Geocoder(this).getFromLocation(location.latitude, location.longitude, 1)
-                    ?.firstOrNull()?.let { it.locality ?: it.subAdminArea ?: it.adminArea }
+                    ?.firstOrNull()?.let { it.subAdminArea ?: it.locality ?: it.adminArea }
             } catch (_: Exception) {
                 null
             } ?: "%.2f, %.2f".format(location.latitude, location.longitude)
